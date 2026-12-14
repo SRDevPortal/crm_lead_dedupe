@@ -58,10 +58,13 @@ class TestPrimaryReassignment(TestCase):
             fake_frappe.get_traceback.assert_not_called()
         return merged, clear_assignment, fake_frappe
 
-    def test_completed_oldest_primary_merge_clears_assignment(self):
-        merged, clear_assignment, _ = self._run_group()
+    def test_completed_oldest_primary_merge_keeps_assignment(self):
+        merged, clear_assignment, fake_frappe = self._run_group()
         self.assertEqual(merged, 1)
-        clear_assignment.assert_called_once_with("TEST-OLDER")
+        clear_assignment.assert_not_called()
+        values = fake_frappe.db.set_value.call_args.args[2]
+        self.assertEqual(values["lead_owner"], "agent@example.com")
+        self.assertEqual(values["_assign"], frappe.as_json(["agent@example.com"]))
 
     def test_completed_newest_primary_merge_clears_assignment(self):
         merged, clear_assignment, _ = self._run_group(mode="newest")

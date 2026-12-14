@@ -123,7 +123,7 @@
     },
     {
       "default": "0",
-      "description": "When enabled, the oldest eligible active CRM Lead becomes the primary record during sync and merge. The primary creation time is refreshed from the newest merged lead. After automatic merging completes for the group, the primary owner and assignments are cleared.",
+      "description": "When enabled, the oldest eligible active CRM Lead becomes the primary record during sync and merge. The primary creation time is refreshed from the newest merged lead. The primary lead keeps its owner and assignments.",
       "fieldname": "crm_lead_dedupe_oldest_primary_enabled",
       "fieldtype": "Check",
       "label": "Use Old Lead As Primary"

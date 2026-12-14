@@ -349,7 +349,7 @@ def _restore_owner_values(master: str, values: dict):
 
 
 def _clear_master_assignment(master: str):
-    """Clear the owner and assignment helpers after a primary-mode merge."""
+    """Clear the owner and assignment helpers after a newest-primary merge."""
     if "new_assignement_system" in frappe.get_installed_apps():
         from new_assignement_system.engine.service import clear_lead_assignment
 
@@ -501,7 +501,7 @@ def process_mobile_group(
             _restore_owner_values(master, owner_values)
             _refresh_master_creation_from_newest(master, eligible_rows)
             _finalize_group_state(mobile_norm, pipeline)
-            if merged and (oldest_primary_enabled() or newest_primary_enabled()):
+            if merged and newest_primary_enabled() and not oldest_primary_enabled():
                 remaining = [
                     row for row in _group_rows(mobile_norm, pipeline)
                     if is_merge_status_allowed(row)
