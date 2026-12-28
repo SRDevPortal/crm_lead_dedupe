@@ -1,3 +1,5 @@
+from time import monotonic
+
 import frappe
 from frappe.model.rename_doc import rename_doc
 from frappe.utils import cint, get_datetime, now_datetime
@@ -211,16 +213,7 @@ def _set_group_status(mobile_norm: str, pipeline: str | None, status: str, error
         frappe.db.bulk_update(DT, {name: values for name in names}, update_modified=False)
 
 
-def _metadata_missing(row) -> list[str]:
-    missing = []
-    if cint(get_setting("crm_lead_dedupe_require_pipeline")) and not row.get("sr_lead_pipeline"):
-        missing.append("pipeline")
-    if cint(get_setting("crm_lead_dedupe_require_source")) and not row.get("source"):
-        missing.append("source")
-    return missing
-
-
-def _refresh_waiting_metadata(limit: int) -> int:
+def _refresh_waiting_metadata(limit: int, *, deadline: float) -> int:
     fields = ["name", "sr_dedupe_queued_at"]
     for fieldname in ("sr_lead_pipeline", "source"):
         if frappe.db.has_column(DT, fieldname):
@@ -232,11 +225,21 @@ def _refresh_waiting_metadata(limit: int) -> int:
         order_by="sr_dedupe_queued_at asc",
         limit_page_length=limit,
     )
+    if not rows:
+        return 0
     now = now_datetime()
     timeout = max(0, cint(get_setting("crm_lead_dedupe_metadata_wait_seconds")))
+    # Read the site settings once for this scan, not twice per waiting lead.
+    required = [
+        (field, label)
+        for field, label in (("sr_lead_pipeline", "pipeline"), ("source", "source"))
+        if cint(get_setting("crm_lead_dedupe_require_" + label))
+    ]
     changed = 0
     for row in rows:
-        missing = _metadata_missing(row)
+        if monotonic() >= deadline:
+            break
+        missing = [label for field, label in required if not row.get(field)]
         if not missing:
             frappe.db.set_value(
                 DT,
@@ -530,20 +533,25 @@ def run_auto_merge_scheduler():
     max_merges = _setting_int("crm_lead_dedupe_max_merges_per_run", 100)
     max_group_size = _setting_int("crm_lead_dedupe_max_group_size", 100)
     limit = min(max_pending, max_groups)
-    metadata_changed = _refresh_waiting_metadata(max_pending)
-    if metadata_changed:
-        frappe.db.commit()
+    # Soft budget for the minute worker. Never interrupt a group mid-merge.
+    budget = max(1, cint(frappe.conf.get("crm_lead_dedupe_run_seconds", 30)))
     allow_merge = is_enabled("merge")
 
     try:
         with filelock(GLOBAL_LOCK, timeout=0):
-            mobile_groups = _pending_mobile_groups(limit)
+            started = monotonic()
+            deadline = started + budget
+            # Reserve most of the run for due groups even under metadata backlog.
+            metadata_changed = _refresh_waiting_metadata(max_pending, deadline=started + budget / 3)
+            if metadata_changed:
+                frappe.db.commit()
+            mobile_groups = _pending_mobile_groups(limit) if monotonic() < deadline else []
             processed_groups = 0
             merged = 0
 
             log_operation("auto_merge_scheduler.start", group_count=len(mobile_groups), max_merges=max_merges)
             for group in mobile_groups:
-                if merged >= max_merges:
+                if merged >= max_merges or monotonic() >= deadline:
                     break
                 mobile_norm = group.sr_mobile_norm
                 pipeline = group.get("sr_lead_pipeline")
@@ -568,6 +576,7 @@ def run_auto_merge_scheduler():
                 "processed_groups": processed_groups,
                 "merged": merged,
                 "metadata_changed": metadata_changed,
+                "budget_reached": monotonic() >= deadline,
             }
             log_operation("auto_merge_scheduler.done", **result)
             return result

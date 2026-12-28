@@ -101,7 +101,9 @@ class TestDupUtils(TestCase):
             lead(name="OLD-ACTIVE", creation="2026-05-20 10:00:00"),
         ]
 
-        self.assertEqual(select_primary_row(rows).name, "NEW-ACTIVE")
+        # Exercise the default policy even on sites configured for oldest-primary.
+        with patch("crm_lead_dedupe.leads.dup_utils.get_setting", return_value=0):
+            self.assertEqual(select_primary_row(rows).name, "NEW-ACTIVE")
 
     def test_converted_and_archived_leads_do_not_win_over_active_leads(self):
         rows = [

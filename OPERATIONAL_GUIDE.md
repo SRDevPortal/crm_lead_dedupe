@@ -57,6 +57,17 @@ tabChat Conversation: linked_reference_doctype, linked_reference_name
 tabChat Contact: source_doctype, source_name
 ```
 
+## Scheduler time budget
+
+The minute worker defaults to a 30-second soft budget. The optional site config
+key `crm_lead_dedupe_run_seconds` sets the budget in seconds (minimum 1).
+Metadata refresh shares the scheduler lock and uses up to the first third
+of the budget. The worker checks elapsed time before each row or group.
+An active query or merge group can run longer. Unstarted groups remain pending
+for a later run. Monitor pending lead age and the `budget_reached` result
+alongside processed groups and merges. If backlog grows, check slow queries
+and per-group runtimes before increasing the budget.
+
 ## Scheduler Limits
 
 Keep these limits conservative in production:
