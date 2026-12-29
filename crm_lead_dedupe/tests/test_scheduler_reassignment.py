@@ -36,6 +36,8 @@ class TestPrimaryReassignment(TestCase):
         )
         with (
             patch.object(scheduler, "frappe", fake_frappe),
+            patch("crm_lead_dedupe.reconciliation.frappe", fake_frappe),
+            patch("crm_lead_dedupe.reconciliation.notify") as notify,
             patch.object(scheduler, "_blocked_mobiles", return_value=set()),
             patch.object(scheduler, "filelock", return_value=nullcontext()),
             patch.object(scheduler, "_group_rows", side_effect=[rows, remaining]),
@@ -56,6 +58,7 @@ class TestPrimaryReassignment(TestCase):
             )
         if not fail:
             fake_frappe.get_traceback.assert_not_called()
+        fake_frappe.notify = notify
         return merged, clear_assignment, fake_frappe
 
     def test_completed_oldest_primary_merge_keeps_assignment(self):
@@ -65,6 +68,7 @@ class TestPrimaryReassignment(TestCase):
         values = fake_frappe.db.set_value.call_args.args[2]
         self.assertEqual(values["lead_owner"], "agent@example.com")
         self.assertEqual(values["_assign"], frappe.as_json(["agent@example.com"]))
+        fake_frappe.notify.assert_called_with({"TEST-OLDER": values})
 
     def test_completed_newest_primary_merge_clears_assignment(self):
         merged, clear_assignment, _ = self._run_group(mode="newest")
@@ -113,6 +117,8 @@ class TestClearMasterAssignment(TestCase):
         )
         with (
             patch.object(scheduler, "frappe", fake_frappe),
+            patch("crm_lead_dedupe.reconciliation.frappe", fake_frappe),
+            patch("crm_lead_dedupe.reconciliation.notify"),
             patch.dict("sys.modules", {"new_assignement_system.engine.service": service}),
         ):
             scheduler._clear_master_assignment("TEST-OLDER")
@@ -130,6 +136,8 @@ class TestClearMasterAssignment(TestCase):
                 fake_frappe.db.has_column.return_value = has_team
                 with (
                     patch.object(scheduler, "frappe", fake_frappe),
+                    patch("crm_lead_dedupe.reconciliation.frappe", fake_frappe),
+                    patch("crm_lead_dedupe.reconciliation.notify"),
                     patch("frappe.desk.form.assign_to.clear") as clear,
                 ):
                     scheduler._clear_master_assignment("TEST-OLDER")

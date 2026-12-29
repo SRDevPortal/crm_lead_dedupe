@@ -96,11 +96,14 @@ class TestDedupeMockActions(TestCase):
         fake_frappe = SimpleNamespace(db=db, get_all=MagicMock(return_value=["MOCK-LEAD-1"]))
         with (
             patch("crm_lead_dedupe.scheduler.frappe", fake_frappe),
+            patch("crm_lead_dedupe.reconciliation.frappe", fake_frappe),
+            patch("crm_lead_dedupe.reconciliation.notify") as notify,
             patch("crm_lead_dedupe.scheduler.duplicate_filters", return_value={}),
             patch("crm_lead_dedupe.scheduler.now_datetime", return_value=FIXED_NOW),
         ):
             _set_group_status("9876543210", None, "Master")
 
+        notify.assert_called_once_with(db.bulk_update.call_args.args[1])
         values = db.bulk_update.call_args.args[1]["MOCK-LEAD-1"]
         self.assertEqual(values["sr_dedupe_stage"], "Completed")
         self.assertEqual(values["sr_dedupe_result"], "Primary")
@@ -112,11 +115,14 @@ class TestDedupeMockActions(TestCase):
         fake_frappe = SimpleNamespace(db=db, get_all=MagicMock(return_value=["MOCK-LEAD-2"]))
         with (
             patch("crm_lead_dedupe.scheduler.frappe", fake_frappe),
+            patch("crm_lead_dedupe.reconciliation.frappe", fake_frappe),
+            patch("crm_lead_dedupe.reconciliation.notify") as notify,
             patch("crm_lead_dedupe.scheduler.duplicate_filters", return_value={}),
             patch("crm_lead_dedupe.scheduler.now_datetime", return_value=FIXED_NOW),
         ):
             _set_group_status("9876543210", None, "Duplicate")
 
+        notify.assert_called_once_with(db.bulk_update.call_args.args[1])
         values = db.bulk_update.call_args.args[1]["MOCK-LEAD-2"]
         self.assertEqual(values["sr_dedupe_stage"], "Completed")
         self.assertEqual(values["sr_dedupe_result"], "Duplicate")
