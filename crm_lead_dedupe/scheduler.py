@@ -1,7 +1,6 @@
 from time import monotonic
 
 import frappe
-from frappe.model.rename_doc import rename_doc
 from frappe.utils import cint, get_datetime, now_datetime
 from frappe.utils.file_lock import LockTimeoutError
 from frappe.utils.synchronization import filelock
@@ -15,6 +14,7 @@ from crm_lead_dedupe.leads.dup_utils import (
     _lead_fields,
     duplicate_filters,
     is_merge_status_allowed,
+    merge_lead_records,
     is_valid_auto_merge_mobile,
     newest_primary_enabled,
     oldest_primary_enabled,
@@ -392,7 +392,7 @@ def _merge_duplicate(master: str, duplicate: str, mobile_norm: str):
         return False
 
     relink_crm_lead_conversations(master, [duplicate])
-    rename_doc(DT, duplicate, master, force=True, merge=True, ignore_permissions=True)
+    merge_lead_records(master, duplicate)
 
     values = {
         "sr_is_duplicate": 0,

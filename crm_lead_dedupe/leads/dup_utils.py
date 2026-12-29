@@ -1,4 +1,5 @@
 import re
+from frappe.model.rename_doc import rename_doc
 import frappe
 from frappe.utils import cint, now_datetime
 from crm_lead_dedupe.logging import log_operation
@@ -515,3 +516,15 @@ def recompute_hit_counts(mobile_norm: str):
         updates[name] = {"sr_dup_hit_count": len(cands)}
 
     _bulk_update(updates)
+
+
+def merge_lead_records(primary: str, duplicate: str):
+    """Called only after eligibility and permission checks in the merge paths."""
+    # Clearing a ToDo can leave an empty string, which update_assignments
+    # parses as JSON. Repair only blanks in this transaction, never a list.
+    frappe.db.sql(
+        """UPDATE `tabCRM Lead` SET _assign = '[]'
+           WHERE name IN (%s, %s) AND TRIM(_assign) = ''""",
+        (primary, duplicate),
+    )
+    return rename_doc(DT, duplicate, primary, force=True, merge=True, ignore_permissions=True)

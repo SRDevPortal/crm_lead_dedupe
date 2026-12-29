@@ -1,6 +1,5 @@
 import frappe
 from frappe import _
-from frappe.model.rename_doc import rename_doc
 from crm_lead_dedupe.logging import log_operation
 from crm_lead_dedupe.privacy import browser_response
 from crm_lead_dedupe.settings import is_enabled
@@ -9,6 +8,7 @@ from crm_lead_dedupe.leads.dup_utils import (
     LEGACY_DUPLICATE_OF_FIELD,
     DUPLICATE_THRESHOLD,
     is_merge_status_allowed,
+    merge_lead_records,
     norm_mobile,
     oldest_primary_enabled,
     pipeline_scope_enabled,
@@ -145,7 +145,7 @@ def merge_crm_leads(primary: str, duplicates):
 
     # merge each duplicate into primary
     for d in allowed_duplicates:
-        rename_doc("CRM Lead", d, primary, force=True, merge=True, ignore_permissions=True)
+        merge_lead_records(primary, d)
 
     # primary must be clean (not a duplicate of anything)
     values = {
