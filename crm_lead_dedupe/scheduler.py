@@ -272,10 +272,14 @@ def _refresh_waiting_metadata(limit: int, *, deadline: float) -> int:
 
 
 def _finalize_group_state(mobile_norm: str, pipeline: str | None) -> None:
+    fields = ["name", "sr_is_duplicate", "sr_is_archived", DUPLICATE_OF_FIELD, "sr_dedupe_stage"]
+    consumers = frappe.get_hooks("crm_lead_dedupe_primary_ready")
+    if consumers and frappe.db.has_column(DT, "sr_assignment_stage"):
+        fields.extend(["sr_assignment_stage", "lead_owner"])
     rows = frappe.get_all(
         DT,
         filters=duplicate_filters(mobile_norm, pipeline),
-        fields=["name", "sr_is_duplicate", "sr_is_archived", DUPLICATE_OF_FIELD, "sr_dedupe_stage"],
+        fields=fields,
         limit_page_length=0,
     )
     now = now_datetime()
@@ -295,6 +299,25 @@ def _finalize_group_state(mobile_norm: str, pipeline: str | None) -> None:
         }
     if updates:
         reconciliation.bulk_update(DT, updates, update_modified=False)
+        # Only wake new leads that were actually waiting. A merge can also
+        # finalize an existing owner, a cancelled lead or an archived record.
+        waiting = [
+            row.name for row in rows
+            if row.get("sr_assignment_stage") == "Waiting for Dedupe"
+            and not row.get("lead_owner") and not cint(row.get("sr_is_archived"))
+            and updates.get(row.name, {}).get("sr_dedupe_result") == "Primary"
+        ]
+        if waiting and consumers:
+            frappe.db.after_commit.add(lambda: _notify_primary_ready(consumers, waiting))
+
+
+def _notify_primary_ready(consumers, names):
+    for method in consumers:
+        try:
+            frappe.get_attr(method)(names)
+        except Exception:
+            # The merge is already committed. The normal due scan can recover.
+            frappe.logger("crm_lead_dedupe").exception("Primary notification failed for %s", method)
 
 
 def _write_merge_log(mobile_norm: str, master: str | None, duplicate: str | None, status: str, error: str | None = None):
