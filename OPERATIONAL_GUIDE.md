@@ -83,6 +83,37 @@ tabChat Conversation: linked_reference_doctype, linked_reference_name
 tabChat Contact: source_doctype, source_name
 ```
 
+## Slow duplicate merges on MariaDB
+
+Frappe rewrites lead references while merging. Review the four related indexes
+on each site separately. This command only reads schema metadata.
+
+```bash
+bench --site dev-sr.butest.tech execute crm_lead_dedupe.setup.merge_indexes.review
+```
+
+For missing indexes, check free space and backups before a low-traffic window.
+The following opt-in command adds indexes on CRM Lead, CRM Notification and
+CRM Lead Auto Merge Log. Normal migrations do not run it.
+
+```bash
+bench --site dev-sr.butest.tech execute crm_lead_dedupe.setup.merge_indexes.review --kwargs "{'apply': True}"
+```
+
+The operation requests online DDL with a five-second lock wait. Index builds
+can take longer and consume I/O. Each table commits separately. If a build
+fails, rerun the read-only review to see which indexes remain. Investigate
+missing tables, missing columns or name conflicts before proceeding.
+An equivalent leading index counts as covered. Reverting the code leaves
+added indexes in place.
+
+Repeat a duplicate test with the same pipeline and an eligible primary.
+Compare dedupe start to completion separately from queue wait. Check that
+only the primary remains and that its owner and open assignment are preserved
+under Oldest Primary. Successful merges taking at least two seconds inside
+the relink, record merge and metadata steps emit a `slow_merge` warning in
+`crm_lead_dedupe.log`. Timings exclude group setup, commit and finalization.
+
 ## Scheduler time budget
 
 The minute worker defaults to a 30-second soft budget. The optional site config

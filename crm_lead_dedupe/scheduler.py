@@ -1,10 +1,13 @@
+from contextlib import contextmanager
 from time import monotonic
+
+from filelock import FileLock, Timeout
 
 import frappe
 from crm_lead_dedupe import reconciliation
 from frappe.utils import cint, get_datetime, now_datetime
 from frappe.utils.file_lock import LockTimeoutError
-from frappe.utils.synchronization import filelock
+from frappe.utils.synchronization import LOCKS_DIR
 
 from crm_lead_dedupe.integrations.wa_chat_hub import relink_crm_lead_conversations
 from crm_lead_dedupe.leads.dup_utils import (
@@ -35,6 +38,20 @@ GLOBAL_LOCK = "crm_lead_dedupe_scheduler"
 MOBILE_LOCK_PREFIX = "crm_lead_dedupe_mobile_"
 HISTORICAL_PROGRESS_KEY = "crm_lead_dedupe_historical_last_mobile_norm"
 SCHEDULER_LAST_RUN_KEY = "crm_lead_dedupe_scheduler_last_run"
+
+
+@contextmanager
+def filelock(lock_name, *, timeout):
+    """Share Frappe's site lock without reporting normal contention as an error."""
+    lock = FileLock(frappe.get_site_path(LOCKS_DIR, lock_name + ".lock"))
+    try:
+        lock.acquire(timeout=timeout)
+    except Timeout as exc:
+        raise LockTimeoutError("Dedupe worker already running") from exc
+    try:
+        yield
+    finally:
+        lock.release()
 
 
 def _setting_int(key: str, default: int, minimum: int = 1) -> int:
@@ -419,8 +436,11 @@ def _merge_duplicate(master: str, duplicate: str, mobile_norm: str):
         _write_merge_log(mobile_norm, master, duplicate, "Skipped", "Master or duplicate no longer exists")
         return False
 
+    started = monotonic()
     relink_crm_lead_conversations(master, [duplicate])
+    relinked = monotonic()
     merge_lead_records(master, duplicate)
+    merged = monotonic()
 
     values = {
         "sr_is_duplicate": 0,
@@ -436,6 +456,18 @@ def _merge_duplicate(master: str, duplicate: str, mobile_norm: str):
         values["sr_dedupe_error"] = None
     reconciliation.set_value(DT, master, values, update_modified=False)
     _write_merge_log(mobile_norm, master, duplicate, "Merged")
+    finished = monotonic()
+    if finished - started >= 2:
+        try:
+            frappe.logger("crm_lead_dedupe").warning(
+                "slow_merge relink_ms=%d merge_records_ms=%d metadata_log_ms=%d",
+                (relinked - started) * 1000,
+                (merged - relinked) * 1000,
+                (finished - merged) * 1000,
+            )
+        except Exception:
+            # Diagnostics must never roll back a successful merge.
+            pass
     return True
 
 
