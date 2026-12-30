@@ -516,6 +516,19 @@ def recompute_hit_counts(mobile_norm: str):
     _bulk_update(updates)
 
 
+def _needs_search_rebuild():
+    """Frappe otherwise queues a full Lead scan even with no searchable content."""
+    if frappe.conf.get("disable_global_search"):
+        return False
+    meta = frappe.get_meta(DT)
+    if meta.get_global_search_fields():
+        return True
+    return any(
+        frappe.get_meta(child.options).get_global_search_fields()
+        for child in meta.get_table_fields()
+    )
+
+
 def merge_lead_records(primary: str, duplicate: str):
     """Called only after eligibility and permission checks in the merge paths."""
     # Clearing a ToDo can leave an empty string, which update_assignments
@@ -525,4 +538,7 @@ def merge_lead_records(primary: str, duplicate: str):
            WHERE name IN (%s, %s) AND TRIM(_assign) = ''""",
         (primary, duplicate),
     )
-    return rename_doc(DT, duplicate, primary, force=True, merge=True, ignore_permissions=True)
+    return rename_doc(
+        DT, duplicate, primary, force=True, merge=True, ignore_permissions=True,
+        rebuild_search=_needs_search_rebuild(),
+    )

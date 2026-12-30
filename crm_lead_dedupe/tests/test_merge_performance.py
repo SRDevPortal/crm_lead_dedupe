@@ -79,3 +79,59 @@ class MergePerformanceTests(TestCase):
                 merge_indexes.review("false")
         db.commit.assert_not_called()
         self.assertEqual(db.sql.call_count, 2)
+
+
+class LinkPlanTests(TestCase):
+    def test_explicit_selection_required(self):
+        with patch.object(merge_indexes, "_review") as review:
+            for selection in ([], True, "Customer", ["Customer", "Other"]):
+                with self.assertRaises(ValueError):
+                    merge_indexes.review_links(apply_to=selection)
+            with self.assertRaises(ValueError):
+                merge_indexes.review_links(measure=True, apply_to=["Customer"])
+            review.assert_not_called()
+            review.return_value = {"Customer": "missing_table"}
+            merge_indexes.review_links(apply_to=["Customer"])
+            review.assert_called_once_with({"Customer": merge_indexes.LINK_INDEXES["Customer"]}, True)
+
+    def test_default_explains_only_and_skips_optional_columns(self):
+        db = MagicMock()
+        db.sql.return_value = [frappe._dict(type="ALL", rows="100", key=None)]
+        status = {name: "missing_table" for name in merge_indexes.LINK_INDEXES}
+        status["Customer"] = {"idx_dedupe_capi_lead": "missing_columns"}
+        status["GL Entry"] = {"idx_dedupe_against_type": "missing"}
+        with patch.object(frappe, "db", db), patch.object(
+            merge_indexes, "_review", return_value=status
+        ) as review:
+            result = merge_indexes.review_links()
+            review.assert_called_once_with(merge_indexes.LINK_INDEXES, False)
+            self.assertEqual(result["GL Entry"]["access"], "ALL")
+            db.sql.assert_called_once_with(
+                "EXPLAIN SELECT DISTINCT `against_voucher_type` FROM `tabGL Entry`", as_dict=True
+            )
+
+
+class MergeProfileTests(TestCase):
+    def test_profile_reports_known_functions_and_restores_state_on_failure(self):
+        import sys
+        from frappe.model.rename_doc import update_link_field_values
+
+        if sys.getprofile() is not None:
+            self.skipTest("An external profiler is active")
+        with patch.object(frappe, "conf", frappe._dict(crm_lead_dedupe_profile_merge=1)), patch.object(
+            scheduler, "_log_timing"
+        ) as timing:
+            with self.assertRaisesRegex(ValueError, "test failure"):
+                with scheduler._profile_merge():
+                    update_link_field_values([], "private-old", "private-new", "CRM Lead")
+                    raise ValueError("test failure")
+            self.assertIsNone(sys.getprofile())
+            timing.assert_called_once()
+            self.assertGreater(timing.call_args.args[1], 0)
+            self.assertNotIn("private", str(timing.call_args))
+
+    def test_disabled_profile_does_not_log(self):
+        with patch.object(frappe, "conf", frappe._dict()), patch.object(scheduler, "_log_timing") as timing:
+            with scheduler._profile_merge():
+                pass
+            timing.assert_not_called()

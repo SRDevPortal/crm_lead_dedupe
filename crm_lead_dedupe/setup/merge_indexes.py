@@ -1,4 +1,6 @@
 """MariaDB merge indexes. Explicit bench operation, never run from a lead request."""
+from time import monotonic
+
 import frappe
 
 
@@ -13,6 +15,15 @@ INDEXES = {
     "CRM Lead Auto Merge Log": {
         "idx_dedupe_master_lead": ("master_lead",),
     },
+}
+
+
+# Separate from the original four indexes. Only build on explicit selection.
+LINK_INDEXES = {
+    "GL Entry": {"idx_dedupe_against_type": ("against_voucher_type",)},
+    "Serial and Batch Bundle": {"idx_dedupe_bundle_type": ("voucher_type",)},
+    "Medication Request": {"idx_dedupe_reason_type": ("reason_reference_doctype",)},
+    "Customer": {"idx_dedupe_capi_lead": ("capi_source_lead",)},
 }
 
 
@@ -47,12 +58,16 @@ def _inspect(table, specs):
 
 def review(apply=False):
     """Inspect by default. Pass Python boolean True to build missing indexes online."""
+    return _review(INDEXES, apply)
+
+
+def _review(indexes, apply):
     if frappe.db.db_type != "mariadb":
         raise ValueError("Merge index review requires MariaDB")
     if type(apply) is not bool:
         raise ValueError("apply must be a boolean")
     result = {}
-    for doctype, specs in INDEXES.items():
+    for doctype, specs in indexes.items():
         table = "tab" + doctype
         if not frappe.db.table_exists(doctype):
             result[doctype] = "missing_table"
@@ -63,7 +78,7 @@ def review(apply=False):
         if not apply or not missing:
             continue
 
-        # Only identifiers from INDEXES. Combine both notification indexes in one ALTER.
+        # Only identifiers from fixed specifications. Combine both notification indexes in one ALTER.
         additions = ", ".join(
             f"ADD INDEX `{name}` ({', '.join(specs[name])})" for name in missing
         )
@@ -76,4 +91,36 @@ def review(apply=False):
             if verified[name] != "covered":
                 raise RuntimeError(f"Index verification failed for {name}")
             status[name] = "added"
+    return result
+
+
+def review_links(measure=False, apply_to=None):
+    """Explain cold dynamic-link and direct link reads. DDL requires named tables."""
+    if type(measure) is not bool:
+        raise ValueError("measure must be a boolean")
+    if apply_to is not None:
+        if measure or not isinstance(apply_to, list) or not apply_to:
+            raise ValueError("Use a separate non-empty list of table names for apply_to")
+        if any(name not in LINK_INDEXES for name in apply_to):
+            raise ValueError("Unknown merge link table")
+        specs = {name: LINK_INDEXES[name] for name in apply_to}
+    else:
+        specs = LINK_INDEXES
+
+    result = _review(specs, apply_to is not None)
+    for name, indexes in specs.items():
+        status = result[name]
+        if status == "missing_table" or "missing_columns" in status.values():
+            continue
+        field = next(iter(indexes.values()))[0]
+        if name == "Customer":
+            query = "SELECT name FROM `tabCustomer` WHERE capi_source_lead='__dedupe_probe__'"
+        else:
+            query = f"SELECT DISTINCT `{field}` FROM `tab{name}`"
+        plan = frappe.db.sql("EXPLAIN " + query, as_dict=True)[0]
+        status.update(access=plan.type, estimated_rows=plan.rows, index_used=plan.key)
+        if measure:
+            start = monotonic()
+            frappe.db.sql(query)
+            status["elapsed_ms"] = round((monotonic() - start) * 1000)
     return result

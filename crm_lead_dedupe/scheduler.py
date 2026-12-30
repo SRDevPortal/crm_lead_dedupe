@@ -1,4 +1,5 @@
 import logging
+import sys
 from contextlib import contextmanager
 from time import monotonic
 
@@ -444,6 +445,48 @@ def _log_timing(message, *durations):
         pass
 
 
+@contextmanager
+def _profile_merge():
+    """Opt-in worker diagnostics. Emit only fixed function labels and durations."""
+    if not cint(frappe.conf.get("crm_lead_dedupe_profile_merge")) or sys.getprofile() is not None:
+        yield
+        return
+
+    import cProfile
+
+    profiler = cProfile.Profile(builtins=False)
+    profiler.enable()
+    try:
+        yield
+    finally:
+        profiler.disable()
+        try:
+            phases = {
+                ("rename_doc.py", "update_link_field_values"): "links",
+                ("rename_doc.py", "rename_dynamic_links"): "dynamic_links",
+                ("dynamic_links.py", "fetch_distinct_link_doctypes"): "distinct",
+                ("rename_doc.py", "update_user_settings"): "user_settings",
+                ("delete_doc.py", "delete_doc"): "delete",
+                ("__init__.py", "clear_cache"): "clear_cache",
+                ("database.py", "sql"): "sql",
+            }
+            totals = dict.fromkeys(phases.values(), 0.0)
+            for entry in profiler.getstats():
+                code = entry.code
+                if isinstance(code, str):
+                    continue
+                label = phases.get((code.co_filename.rsplit("/", 1)[-1], code.co_name))
+                if label:
+                    totals[label] += entry.totaltime
+            _log_timing(
+                "merge_profile " + " ".join(f"{label}_ms=%d" for label in totals),
+                *totals.values(),
+            )
+        except Exception:
+            # Profiling output is optional, including on a failed merge.
+            pass
+
+
 def _merge_duplicate(master: str, duplicate: str, mobile_norm: str):
     if not frappe.db.exists(DT, master) or not frappe.db.exists(DT, duplicate):
         _write_merge_log(mobile_norm, master, duplicate, "Skipped", "Master or duplicate no longer exists")
@@ -452,7 +495,8 @@ def _merge_duplicate(master: str, duplicate: str, mobile_norm: str):
     started = monotonic()
     relink_crm_lead_conversations(master, [duplicate])
     relinked = monotonic()
-    merge_lead_records(master, duplicate)
+    with _profile_merge():
+        merge_lead_records(master, duplicate)
     merged = monotonic()
 
     values = {

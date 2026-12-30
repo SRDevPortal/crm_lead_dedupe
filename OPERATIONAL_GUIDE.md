@@ -117,6 +117,52 @@ reports preparation, the entire merge loop including commits, and finalization
 for groups with a merge taking at least two seconds overall. The group time
 includes individual merge times. Queue waiting time is excluded.
 
+### Investigating time inside merge_records_ms
+
+The merge keeps Frappe validation, link updates and deletion. It skips the
+queued full CRM Lead search rebuild only when global search is disabled or
+neither the parent nor any child has global search fields. This reduces
+background work. Measure synchronous processing separately.
+
+Check MariaDB plans without altering data or running full scans by default.
+
+```bash
+bench --site dev-sr.butest.tech execute crm_lead_dedupe.setup.merge_indexes.review_links
+```
+
+The optional `--kwargs "{'measure': True}"` runs four read-only probes. These
+can cause significant disk reads, so use a quiet period. Three probes emulate
+Frappe's distinct DocType reads when the dynamic link cache is cold. The
+Customer probe checks a direct link. These times do not establish how much
+of any particular merge was spent in these queries.
+
+For one DEV-SR duplicate test, enable the optional worker profiler before
+creating the duplicate. Disable it after the job completes.
+
+```bash
+bench --site dev-sr.butest.tech set-config -p crm_lead_dedupe_profile_merge 1
+# Create a duplicate, wait for completion, then run the following two commands.
+bench --site dev-sr.butest.tech set-config -p crm_lead_dedupe_profile_merge 0
+tail -10 sites/dev-sr.butest.tech/logs/crm_lead_dedupe_timing.log
+```
+
+The `merge_profile` durations are inclusive. SQL time overlaps other phases
+and distinct reads can be part of dynamic link time. Do not add them.
+Profiling adds overhead. Repeat with profiling off for the final comparison.
+
+Only if the worker profile and plans confirm a bottleneck, consider a named
+index during a maintenance window. The original four-index command never
+creates these extra indexes. This example alters the GL Entry table and
+requires the same backup, free space and DDL precautions described above.
+
+```bash
+bench --site dev-sr.butest.tech execute crm_lead_dedupe.setup.merge_indexes.review_links --kwargs "{'apply_to': ['GL Entry']}"
+```
+
+Review the returned plan and rerun the duplicate test before considering
+other tables. The other supported names are `Serial and Batch Bundle`,
+`Medication Request` and `Customer`. No table changes run on migration.
+
 ## Scheduler time budget
 
 The minute worker defaults to a 30-second soft budget. The optional site config
