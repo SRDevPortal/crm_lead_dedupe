@@ -1,3 +1,4 @@
+import logging
 from contextlib import contextmanager
 from time import monotonic
 
@@ -7,6 +8,7 @@ import frappe
 from crm_lead_dedupe import reconciliation
 from frappe.utils import cint, get_datetime, now_datetime
 from frappe.utils.file_lock import LockTimeoutError
+from frappe.utils.logger import get_logger
 from frappe.utils.synchronization import LOCKS_DIR
 
 from crm_lead_dedupe.integrations.wa_chat_hub import relink_crm_lead_conversations
@@ -431,6 +433,17 @@ def _refresh_master_creation_from_newest(master: str, rows):
     )
 
 
+def _log_timing(message, *durations):
+    """Keep timing warnings independent of Frappe's default ERROR threshold."""
+    try:
+        logger = get_logger("crm_lead_dedupe_timing", stream_only=False)
+        logger.setLevel(logging.WARNING)
+        logger.warning(message, *(round(seconds * 1000) for seconds in durations))
+    except Exception:
+        # Diagnostics must never roll back a successful merge.
+        pass
+
+
 def _merge_duplicate(master: str, duplicate: str, mobile_norm: str):
     if not frappe.db.exists(DT, master) or not frappe.db.exists(DT, duplicate):
         _write_merge_log(mobile_norm, master, duplicate, "Skipped", "Master or duplicate no longer exists")
@@ -458,16 +471,10 @@ def _merge_duplicate(master: str, duplicate: str, mobile_norm: str):
     _write_merge_log(mobile_norm, master, duplicate, "Merged")
     finished = monotonic()
     if finished - started >= 2:
-        try:
-            frappe.logger("crm_lead_dedupe").warning(
-                "slow_merge relink_ms=%d merge_records_ms=%d metadata_log_ms=%d",
-                (relinked - started) * 1000,
-                (merged - relinked) * 1000,
-                (finished - merged) * 1000,
-            )
-        except Exception:
-            # Diagnostics must never roll back a successful merge.
-            pass
+        _log_timing(
+            "slow_merge relink_ms=%d merge_records_ms=%d metadata_log_ms=%d",
+            relinked - started, merged - relinked, finished - merged,
+        )
     return True
 
 
@@ -518,6 +525,7 @@ def process_mobile_group(
 
     lock_name = f"{MOBILE_LOCK_PREFIX}{mobile_norm}_{pipeline or ''}"
     with filelock(lock_name, timeout=0):
+        group_started = monotonic()
         names = _claim_due_group(mobile_norm, pipeline)
         if not names:
             frappe.db.rollback()
@@ -553,6 +561,7 @@ def process_mobile_group(
             frappe.db.commit()
             return 0
 
+        merge_started = monotonic()
         merged = 0
         for row in eligible_rows:
             if row.name == master:
@@ -591,6 +600,7 @@ def process_mobile_group(
             finally:
                 frappe.flags.crm_lead_dedupe_scheduler = False
 
+        sync_started = monotonic()
         try:
             _restore_owner_values(master, owner_values)
             _refresh_master_creation_from_newest(master, eligible_rows)
@@ -610,6 +620,12 @@ def process_mobile_group(
             frappe.db.rollback()
             frappe.log_error(frappe.get_traceback(), "CRM Lead Group Sync After Auto Merge Failed")
 
+        group_finished = monotonic()
+        if merged and group_finished - group_started >= 2:
+            _log_timing(
+                "slow_merge_group prepare_ms=%d merge_loop_ms=%d finalize_ms=%d",
+                merge_started - group_started, sync_started - merge_started, group_finished - sync_started,
+            )
         return merged
 
 

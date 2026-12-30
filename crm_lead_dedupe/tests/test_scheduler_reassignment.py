@@ -62,6 +62,15 @@ class TestPrimaryReassignment(TestCase):
         fake_frappe.notify = notify
         return merged, clear_assignment, fake_frappe
 
+    def test_group_timing_includes_slow_preparation_and_finalization(self):
+        with patch.object(scheduler, "monotonic", side_effect=[0, 3, 4, 6]), patch.object(
+            scheduler, "_log_timing"
+        ) as timing:
+            self._run_group()
+            timing.assert_called_once_with(
+                "slow_merge_group prepare_ms=%d merge_loop_ms=%d finalize_ms=%d", 3, 1, 2
+            )
+
     def test_completed_oldest_primary_merge_keeps_assignment(self):
         merged, clear_assignment, fake_frappe = self._run_group()
         self.assertEqual(merged, 1)

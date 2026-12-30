@@ -110,9 +110,12 @@ added indexes in place.
 Repeat a duplicate test with the same pipeline and an eligible primary.
 Compare dedupe start to completion separately from queue wait. Check that
 only the primary remains and that its owner and open assignment are preserved
-under Oldest Primary. Successful merges taking at least two seconds inside
-the relink, record merge and metadata steps emit a `slow_merge` warning in
-`crm_lead_dedupe.log`. Timings exclude group setup, commit and finalization.
+under Oldest Primary. Check `sites/<site>/logs/crm_lead_dedupe_timing.log` for slow worker activity.
+A `slow_merge` line reports relinking, record merging and metadata writes for
+each successful merge taking at least two seconds. A `slow_merge_group` line
+reports preparation, the entire merge loop including commits, and finalization
+for groups with a merge taking at least two seconds overall. The group time
+includes individual merge times. Queue waiting time is excluded.
 
 ## Scheduler time budget
 

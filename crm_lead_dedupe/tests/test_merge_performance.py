@@ -1,3 +1,4 @@
+import logging
 from contextlib import ExitStack
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -36,13 +37,25 @@ class MergePerformanceTests(TestCase):
             stack.enter_context(patch.object(scheduler.reconciliation, "set_value"))
             for name in ("relink_crm_lead_conversations", "merge_lead_records", "_write_merge_log"):
                 stack.enter_context(patch.object(scheduler, name))
-            logger = stack.enter_context(patch.object(frappe, "logger")).return_value
+            factory = stack.enter_context(patch.object(scheduler, "get_logger"))
+            logger = factory.return_value
             stack.enter_context(patch.object(scheduler, "monotonic", side_effect=[0, 1, 4, 5]))
             self.assertTrue(scheduler._merge_duplicate("original", "copy", "mobile"))
+            factory.assert_called_once_with("crm_lead_dedupe_timing", stream_only=False)
+            logger.setLevel.assert_called_once_with(logging.WARNING)
             logger.warning.assert_called_once_with(
                 "slow_merge relink_ms=%d merge_records_ms=%d metadata_log_ms=%d",
                 1000, 3000, 1000,
             )
+
+    def test_error_threshold_and_file_failure(self):
+        logger = logging.Logger("isolated", logging.ERROR)
+        with patch.object(scheduler, "get_logger", return_value=logger):
+            with patch.object(logger, "handle") as handle:
+                scheduler._log_timing("slow_merge test_ms=%d", 2.125)
+                self.assertEqual(handle.call_args.args[0].getMessage(), "slow_merge test_ms=2125")
+        with patch.object(scheduler, "get_logger", side_effect=OSError("unwritable")):
+            scheduler._log_timing("slow_merge test_ms=%d", 3)
 
     def test_review_is_read_only_and_checks_leading_columns(self):
         db = MagicMock(db_type="mariadb")
