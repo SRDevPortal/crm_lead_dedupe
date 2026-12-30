@@ -1,7 +1,7 @@
 from hashlib import sha256
 
 import frappe
-from crm_lead_dedupe import reconciliation
+from crm_lead_dedupe import reconciliation, wakeup
 from frappe.utils import add_to_date, cint, now_datetime
 from crm_lead_dedupe.logging import log_operation
 from crm_lead_dedupe.settings import get_setting, is_enabled
@@ -119,10 +119,10 @@ def _mark_doc_pending(doc, *, force: bool = False):
             doc.sr_dedupe_result = None
             doc.sr_dedupe_pipeline = doc.get("sr_lead_pipeline")
             doc.sr_dedupe_queued_at = now
-            doc.sr_dedupe_not_before = add_to_date(
-                now,
-                seconds=max(0, cint(get_setting("crm_lead_dedupe_delay_seconds"))),
-            )
+            delay = max(0, cint(get_setting("crm_lead_dedupe_delay_seconds")))
+            doc.sr_dedupe_not_before = add_to_date(now, seconds=delay)
+            if doc.sr_dedupe_stage == "Pending" and delay <= wakeup.MAX_WAIT and is_enabled("scheduler"):
+                wakeup.schedule_after_commit(delay)
             doc.sr_dedupe_started_at = None
             doc.sr_dedupe_completed_at = None
             doc.sr_dedupe_input_hash = input_hash

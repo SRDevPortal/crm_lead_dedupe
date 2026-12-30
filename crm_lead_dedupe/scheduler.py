@@ -185,7 +185,10 @@ def _group_rows(mobile_norm: str, pipeline: str | None = None):
     )
 
 
-def _set_group_status(mobile_norm: str, pipeline: str | None, status: str, error: str | None = None, pending: int = 0):
+def _set_group_status(
+    mobile_norm: str, pipeline: str | None, status: str, error: str | None = None,
+    pending: int = 0, *, names: list[str] | None = None,
+):
     values = {
         "sr_dedupe_pending": pending,
         "sr_dedupe_status": status,
@@ -209,7 +212,8 @@ def _set_group_status(mobile_norm: str, pipeline: str | None, status: str, error
             values["sr_dedupe_completed_at"] = None
         elif status in {"Master", "Duplicate", "Skipped", "Failed"}:
             values["sr_dedupe_completed_at"] = now_datetime()
-    names = frappe.get_all(DT, filters=duplicate_filters(mobile_norm, pipeline), pluck="name", limit_page_length=0)
+    if names is None:
+        names = frappe.get_all(DT, filters=duplicate_filters(mobile_norm, pipeline), pluck="name", limit_page_length=0)
     if names:
         reconciliation.bulk_update(DT, {name: values for name in names}, update_modified=False)
 
@@ -435,6 +439,36 @@ def _merge_duplicate(master: str, duplicate: str, mobile_norm: str):
     return True
 
 
+def _claim_due_group(mobile_norm: str, pipeline: str | None) -> list[str]:
+    # Recheck the whole group under lock. Another sweep may have finished it,
+    # or a more recent save may still be waiting for metadata or its deadline.
+    condition = ""
+    params = [mobile_norm]
+    if pipeline_scope_enabled():
+        if pipeline:
+            condition = " AND sr_lead_pipeline = %s"
+            params.append(pipeline)
+        else:
+            condition = " AND (sr_lead_pipeline = '' OR sr_lead_pipeline IS NULL)"
+    try:
+        rows = frappe.db.sql(
+            f"""SELECT name, sr_dedupe_pending, sr_dedupe_stage, sr_dedupe_status, sr_dedupe_not_before
+                FROM `tabCRM Lead` WHERE sr_mobile_norm = %s{condition} FOR UPDATE NOWAIT""",
+            tuple(params), as_dict=True,
+        )
+    except frappe.QueryTimeoutError:
+        return []
+    now = now_datetime()
+    pending = [row for row in rows if row.sr_dedupe_pending]
+    if not pending or not all(
+        (row.sr_dedupe_stage or row.sr_dedupe_status) == "Pending"
+        and (not row.sr_dedupe_not_before or get_datetime(row.sr_dedupe_not_before) <= now)
+        for row in pending
+    ):
+        return []
+    return [row.name for row in rows]
+
+
 def process_mobile_group(
     mobile_norm: str,
     max_merges: int,
@@ -452,7 +486,11 @@ def process_mobile_group(
 
     lock_name = f"{MOBILE_LOCK_PREFIX}{mobile_norm}_{pipeline or ''}"
     with filelock(lock_name, timeout=0):
-        _set_group_status(mobile_norm, pipeline, "Processing", pending=1)
+        names = _claim_due_group(mobile_norm, pipeline)
+        if not names:
+            frappe.db.rollback()
+            return 0
+        _set_group_status(mobile_norm, pipeline, "Processing", pending=1, names=names)
         frappe.db.commit()
         rows = _group_rows(mobile_norm, pipeline)
         eligible_rows = [row for row in rows if is_merge_status_allowed(row)]

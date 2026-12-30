@@ -45,6 +45,7 @@ class TestPrimaryReassignment(TestCase):
             patch.object(scheduler, "is_merge_status_allowed", return_value=True),
             patch.object(scheduler, "_merge_duplicate", return_value=True,
                          side_effect=RuntimeError("merge failed") if fail else None),
+            patch.object(scheduler, "_claim_due_group", return_value=[row.name for row in rows]),
             patch.object(scheduler, "_set_group_status"),
             patch.object(scheduler, "_write_merge_log"),
             patch.object(scheduler, "now_datetime", return_value=datetime(2026, 9, 23, 12)),

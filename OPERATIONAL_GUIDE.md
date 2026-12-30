@@ -27,8 +27,8 @@ CRM Lead save
   -> mark sr_dedupe_pending = 1
   -> finish save quickly
 
-5-minute scheduler
-  -> fetch pending mobile groups
+After-commit wakeup or minute scheduler
+  -> fetch due mobile groups
   -> lock one mobile group
   -> re-fetch all leads for that mobile
   -> select one master
@@ -36,6 +36,32 @@ CRM Lead save
   -> write CRM Lead Auto Merge Log
   -> clear pending status
 ```
+
+## Short dedupe delays
+
+A Dedupe Delay Seconds value from 0 to 5 enables a shared wakeup after a
+pending lead commits. A site with a longer delay keeps the minute schedule.
+The wakeup uses one existing `long` worker for up to five seconds of waiting
+plus batch processing. No separate timer service is required. Monitor long
+queue age, especially on a bench with one long worker. The minimum delay is
+measured from the lead save. Queue contention or a large merge may add time.
+
+The cache holds only a site-specific token and deadline. Saves during one wait
+share a job. A later deadline can schedule a follow-up. The database remains
+authoritative, including when Redis is unavailable. The minute scan recovers
+pending work. Both paths use the existing batch limits and locks. A group
+waits if a pending member still needs metadata or has a future deadline.
+Configure required pipeline/source fields if an integration supplies them
+asynchronously and test that arrival time before shortening production delays.
+
+Deploy the app and restart web, scheduler and workers together. Verify the
+`long` worker runs `crm_lead_dedupe.wakeup.run`, then verify a completed
+primary, one assignment and one open ToDo. Test a second lead with the
+same phone and pipeline against the site's selected ownership policy.
+Compare lead creation, dedupe completion and assignment completion timestamps.
+To return to minute-only processing, set `crm_lead_dedupe_cron_only` to 1
+in site config or restore the previous delay above five seconds. Allow
+queued wakeup jobs to finish before removing the code.
 
 ## Required Indexes
 
@@ -122,7 +148,7 @@ Mobile numbers must be exactly 10 digits after normalization.
 
 ## Historical Cleanup
 
-Do not process all historical leads directly through the 5-minute scheduler.
+Do not process all historical leads directly through the minute scheduler.
 
 Use the historical queue helper during off-hours:
 
